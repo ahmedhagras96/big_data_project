@@ -1,0 +1,132 @@
+# Local, single-node teaching environment for the Part A batch pipeline.
+# Spark uses Standalone mode; the HDFS RPC port is private to this Compose network.
+name: citibike-bigdata
+
+services:
+  namenode:
+    image: apache/hadoop:3.5.0
+    hostname: namenode
+    user: "0:0"
+    entrypoint: ["/bin/bash", "-lc"]
+    command:
+      - >-
+        if [ ! -f /hadoop/dfs/name/current/VERSION ]; then
+          hdfs namenode -format -nonInteractive;
+        fi;
+        exec hdfs namenode
+    environment:
+      HADOOP_CONF_DIR: /opt/hadoop/etc/hadoop
+    volumes:
+      - ./docker/hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./docker/hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - hdfs-namenode:/hadoop/dfs/name
+      # Notebook downloads are staged here; HDFS ingestion reads them from this shared volume.
+      - trip-staging:/workspace/data:ro
+    ports:
+      - "127.0.0.1:9870:9870" # HDFS NameNode UI
+    mem_limit: 1536m
+    restart: unless-stopped
+
+  datanode:
+    image: apache/hadoop:3.5.0
+    hostname: datanode
+    user: "0:0"
+    entrypoint: ["/bin/bash", "-lc"]
+    command:
+      - "exec hdfs datanode"
+    environment:
+      HADOOP_CONF_DIR: /opt/hadoop/etc/hadoop
+    volumes:
+      - ./docker/hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./docker/hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - hdfs-datanode:/hadoop/dfs/data
+    ports:
+      - "127.0.0.1:9864:9864" # HDFS DataNode UI
+    depends_on:
+      - namenode
+    mem_limit: 1536m
+    restart: unless-stopped
+
+  spark-master:
+    image: ${SPARK_IMAGE:-apache/spark:3.5.10-scala2.12-java17-python3-ubuntu}
+    hostname: spark-master
+    entrypoint: ["/bin/bash", "-lc"]
+    command:
+      - >-
+        exec /opt/spark/bin/spark-class
+        org.apache.spark.deploy.master.Master
+        --host spark-master --port 7077 --webui-port 8080
+    environment:
+      HADOOP_CONF_DIR: /opt/hadoop/conf
+    volumes:
+      - ./docker/hadoop/core-site.xml:/opt/hadoop/conf/core-site.xml:ro
+      - ./docker/hadoop/hdfs-site.xml:/opt/hadoop/conf/hdfs-site.xml:ro
+    ports:
+      - "127.0.0.1:8080:8080" # Spark Standalone master UI
+    mem_limit: 768m
+    restart: unless-stopped
+
+  spark-worker:
+    image: ${SPARK_IMAGE:-apache/spark:3.5.10-scala2.12-java17-python3-ubuntu}
+    hostname: spark-worker
+    entrypoint: ["/bin/bash", "-lc"]
+    command:
+      - >-
+        exec /opt/spark/bin/spark-class
+        org.apache.spark.deploy.worker.Worker
+        spark://spark-master:7077 --host spark-worker --webui-port 8081
+        --cores 4 --memory 4G
+    environment:
+      HADOOP_CONF_DIR: /opt/hadoop/conf
+    volumes:
+      - ./docker/hadoop/core-site.xml:/opt/hadoop/conf/core-site.xml:ro
+      - ./docker/hadoop/hdfs-site.xml:/opt/hadoop/conf/hdfs-site.xml:ro
+    ports:
+      - "127.0.0.1:8081:8081" # Spark worker UI
+    depends_on:
+      - spark-master
+    mem_limit: 5g
+    restart: unless-stopped
+
+  notebook:
+    build:
+      context: .
+      dockerfile: docker/notebook.Dockerfile
+      args:
+        SPARK_IMAGE: ${SPARK_IMAGE:-apache/spark:3.5.10-scala2.12-java17-python3-ubuntu}
+    hostname: notebook
+    working_dir: /workspace/project
+    command:
+      - python3
+      - -m
+      - jupyterlab
+      - --ip=0.0.0.0
+      - --port=8888
+      - --no-browser
+      - --allow-root
+      - --ServerApp.root_dir=/workspace/project
+      - --IdentityProvider.token=${JUPYTER_TOKEN:-local-citibike-token}
+    environment:
+      HADOOP_CONF_DIR: /opt/hadoop/conf
+      SPARK_MASTER_URL: spark://spark-master:7077
+      SPARK_DRIVER_HOST: notebook
+      PYSPARK_PYTHON: python3
+    volumes:
+      - ./:/workspace/project
+      - ./docker/hadoop/core-site.xml:/opt/hadoop/conf/core-site.xml:ro
+      - ./docker/hadoop/hdfs-site.xml:/opt/hadoop/conf/hdfs-site.xml:ro
+      - trip-staging:/workspace/data
+    ports:
+      - "127.0.0.1:8888:8888" # Jupyter, available only from this computer
+    depends_on:
+      - spark-master
+      - spark-worker
+      - namenode
+      - datanode
+    mem_limit: 2500m
+    restart: unless-stopped
+
+volumes:
+  hdfs-namenode:
+  hdfs-datanode:
+  trip-staging:

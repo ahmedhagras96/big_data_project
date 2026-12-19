@@ -1,0 +1,10 @@
+# Keep downloaded data, reports, and local editor state out of Docker build context.
+data/
+reports/
+*.zip
+*.csv
+__pycache__/
+.ipynb_checkpoints/
+.git/
+.venv/
+venv/
